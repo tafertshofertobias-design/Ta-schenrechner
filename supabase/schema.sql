@@ -1,0 +1,158 @@
+create extension if not exists pgcrypto;
+
+create type public.member_status as enum ('pending', 'approved', 'rejected');
+create type public.member_role as enum ('member', 'admin');
+create type public.order_status as enum ('new', 'contacted', 'completed', 'cancelled');
+
+create table public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  display_name text not null default '',
+  status public.member_status not null default 'pending',
+  role public.member_role not null default 'member',
+  created_at timestamptz not null default now()
+);
+
+create table public.products (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(name) between 1 and 120),
+  description text not null default '',
+  category text not null default 'Produkt',
+  price numeric(10, 2) not null check (price >= 0),
+  image_url text,
+  active boolean not null default true,
+  created_by uuid not null references public.profiles (id),
+  created_at timestamptz not null default now()
+);
+
+create table public.orders (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id),
+  product_id uuid not null references public.products (id),
+  message text not null default '',
+  price_at_request numeric(10, 2) not null check (price_at_request >= 0),
+  status public.order_status not null default 'new',
+  created_at timestamptz not null default now()
+);
+
+alter table public.profiles enable row level security;
+alter table public.products enable row level security;
+alter table public.orders enable row level security;
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and role = 'admin' and status = 'approved'
+  );
+$$;
+
+create or replace function public.is_approved_member()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and status = 'approved'
+  );
+$$;
+
+create or replace function public.create_profile_for_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.profiles (id, display_name)
+  values (new.id, coalesce(new.raw_user_meta_data ->> 'display_name', ''));
+  return new;
+end;
+$$;
+
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.create_profile_for_new_user();
+
+create or replace function public.set_order_price()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  select price into new.price_at_request
+  from public.products
+  where id = new.product_id and active;
+  if new.price_at_request is null then
+    raise exception 'Product is unavailable';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger set_order_price_before_insert
+  before insert on public.orders
+  for each row execute procedure public.set_order_price();
+
+create policy "Members can read own profile and admins can read all"
+  on public.profiles for select to authenticated
+  using (id = (select auth.uid()) or (select public.is_admin()));
+
+create policy "Admins can approve members"
+  on public.profiles for update to authenticated
+  using ((select public.is_admin()))
+  with check (role = 'member' and status in ('pending', 'approved', 'rejected'));
+
+create policy "Approved members can read active products"
+  on public.products for select to authenticated
+  using (((select public.is_approved_member()) and active) or (select public.is_admin()));
+
+create policy "Admins can add products"
+  on public.products for insert to authenticated
+  with check ((select public.is_admin()) and created_by = (select auth.uid()));
+
+create policy "Admins can update products"
+  on public.products for update to authenticated
+  using ((select public.is_admin()))
+  with check ((select public.is_admin()));
+
+create policy "Admins can delete products"
+  on public.products for delete to authenticated
+  using ((select public.is_admin()));
+
+create policy "Members can create their own requests"
+  on public.orders for insert to authenticated
+  with check (
+    user_id = (select auth.uid())
+    and (select public.is_approved_member())
+    and exists (select 1 from public.products where id = product_id and active)
+  );
+
+create policy "Members can read their requests and admins can read all"
+  on public.orders for select to authenticated
+  using (user_id = (select auth.uid()) or (select public.is_admin()));
+
+create policy "Admins can update requests"
+  on public.orders for update to authenticated
+  using ((select public.is_admin()))
+  with check ((select public.is_admin()));
+
+revoke update on public.profiles from authenticated;
+grant update (status) on public.profiles to authenticated;
+grant select, insert on public.profiles to authenticated;
+grant select, insert, update, delete on public.products to authenticated;
+grant select, update on public.orders to authenticated;
+revoke insert on public.orders from authenticated;
+grant insert (user_id, product_id, message) on public.orders to authenticated;
+
+-- After registering your account, promote it once in the Supabase SQL editor:
+-- update public.profiles set role = 'admin', status = 'approved'
+-- where id = (select id from auth.users where email = 'YOUR_EMAIL');
