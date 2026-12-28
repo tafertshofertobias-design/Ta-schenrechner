@@ -28,9 +28,21 @@ create table public.orders (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references public.profiles (id),
   product_id uuid not null references public.products (id),
-  message text not null default '',
+  message_ciphertext text not null,
+  message_salt text not null check (char_length(message_salt) = 24),
+  message_nonce text not null check (char_length(message_nonce) = 16),
+  message_signature text not null check (char_length(message_signature) = 88),
+  sender_encryption_public_key text not null check (char_length(sender_encryption_public_key) = 88),
+  sender_signing_public_key text not null check (char_length(sender_signing_public_key) = 88),
   price_at_request numeric(10, 2) not null check (price_at_request >= 0),
   status public.order_status not null default 'new',
+  created_at timestamptz not null default now()
+);
+
+create table public.member_keys (
+  user_id uuid primary key references public.profiles (id) on delete cascade,
+  encryption_public_key text not null check (char_length(encryption_public_key) = 88),
+  signing_public_key text not null check (char_length(signing_public_key) = 88),
   created_at timestamptz not null default now()
 );
 
@@ -47,6 +59,7 @@ create table public.invitations (
 alter table public.profiles enable row level security;
 alter table public.products enable row level security;
 alter table public.orders enable row level security;
+alter table public.member_keys enable row level security;
 alter table public.invitations enable row level security;
 
 create or replace function public.is_admin()
@@ -161,7 +174,19 @@ create policy "Mitglieder können eigene Anfragen erstellen"
   with check (
     user_id = (select auth.uid())
     and (select public.is_approved_member())
-    and exists (select 1 from public.products where id = product_id and active)
+    and exists (
+      select 1
+      from public.products p
+      join public.member_keys recipient_key on recipient_key.user_id = p.created_by
+      where p.id = orders.product_id and p.active
+    )
+    and exists (
+      select 1
+      from public.member_keys sender_key
+      where sender_key.user_id = (select auth.uid())
+        and sender_key.encryption_public_key = orders.sender_encryption_public_key
+        and sender_key.signing_public_key = orders.sender_signing_public_key
+    )
   );
 
 create policy "Mitglieder lesen eigene Anfragen, Admins lesen alle Anfragen"
@@ -178,14 +203,23 @@ create policy "Admins verwalten Einladungen"
   using ((select public.is_admin()))
   with check ((select public.is_admin()) and created_by = (select auth.uid()));
 
+create policy "Freigegebene Mitglieder lesen öffentliche Schlüssel"
+  on public.member_keys for select to authenticated
+  using ((select public.is_approved_member()));
+
+create policy "Freigegebene Mitglieder veröffentlichen eigenen öffentlichen Schlüssel"
+  on public.member_keys for insert to authenticated
+  with check (user_id = (select auth.uid()) and (select public.is_approved_member()));
+
 revoke update on public.profiles from authenticated;
 grant update (status) on public.profiles to authenticated;
 grant select, insert on public.profiles to authenticated;
 grant select, insert, update, delete on public.products to authenticated;
 grant select, update on public.orders to authenticated;
+grant select, insert on public.member_keys to authenticated;
 grant select, insert, delete on public.invitations to authenticated;
 revoke insert on public.orders from authenticated;
-grant insert (user_id, product_id, message) on public.orders to authenticated;
+grant insert (user_id, product_id, message_ciphertext, message_salt, message_nonce, message_signature, sender_encryption_public_key, sender_signing_public_key) on public.orders to authenticated;
 
 -- Nach der Registrierung das Konto einmalig im Supabase SQL Editor zum Admin machen:
 -- update public.profiles set role = 'admin', status = 'approved'

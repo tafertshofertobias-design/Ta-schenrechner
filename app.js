@@ -1,3 +1,5 @@
+import { decryptInquiry, encryptInquiry, fingerprintPublicKeys, generateIdentity } from "./crypto-utils.mjs";
+
 const app = document.querySelector("#app");
 const config = window.APP_CONFIG ?? {};
 const storageKey = "nahgut-session";
@@ -6,7 +8,10 @@ const state = {
   profile: null,
   products: [],
   orders: [],
+  orderFingerprints: {},
   tab: "products",
+  identity: null,
+  keyFingerprint: "",
 };
 
 function escapeHtml(value = "") {
@@ -38,6 +43,92 @@ async function request(path, { method = "GET", body, token, headers = {} } = {})
   return data;
 }
 
+function openIdentityStore() {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open("nahgut-schluessel", 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore("identities");
+    opening.onsuccess = () => resolve(opening.result);
+    opening.onerror = () => reject(new Error("Der lokale Schlüsselspeicher ist nicht verfügbar."));
+  });
+}
+
+async function readIdentity(userId) {
+  const database = await openIdentityStore();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction("identities", "readonly");
+    const reading = transaction.objectStore("identities").get(userId);
+    reading.onsuccess = () => resolve(reading.result || null);
+    reading.onerror = () => reject(new Error("Der lokale Schlüssel konnte nicht gelesen werden."));
+    transaction.oncomplete = () => database.close();
+  });
+}
+
+async function saveIdentity(userId, identity) {
+  const database = await openIdentityStore();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction("identities", "readwrite");
+    const saving = transaction.objectStore("identities").add(identity, userId);
+    transaction.oncomplete = () => { database.close(); resolve(true); };
+    transaction.onerror = () => {
+      database.close();
+      if (saving.error?.name === "ConstraintError") resolve(false);
+      else reject(new Error("Der lokale Schlüssel konnte nicht gespeichert werden."));
+    };
+  });
+}
+
+async function loadPublicKey(userId) {
+  const [key] = await request(`/rest/v1/member_keys?select=user_id,encryption_public_key,signing_public_key&user_id=eq.${encodeURIComponent(userId)}`);
+  return key || null;
+}
+
+async function ensureIdentity(userId) {
+  const [storedIdentity, publicKey] = await Promise.all([readIdentity(userId), loadPublicKey(userId)]);
+  if (storedIdentity) {
+    if (publicKey && (publicKey.encryption_public_key !== storedIdentity.encryptionPublicKey
+      || publicKey.signing_public_key !== storedIdentity.signingPublicKey)) {
+      return null;
+    }
+    if (!publicKey) await publishIdentity(userId, storedIdentity);
+    return storedIdentity;
+  }
+  if (publicKey) return null;
+
+  const generatedIdentity = await generateIdentity();
+  const identity = await saveIdentity(userId, generatedIdentity)
+    ? generatedIdentity
+    : await readIdentity(userId);
+  if (!identity) throw new Error("Der lokale Schlüssel konnte nicht gespeichert werden.");
+  const currentPublicKey = await loadPublicKey(userId);
+  if (currentPublicKey) {
+    return currentPublicKey.encryption_public_key === identity.encryptionPublicKey
+      && currentPublicKey.signing_public_key === identity.signingPublicKey
+      ? identity
+      : null;
+  }
+  try {
+    await publishIdentity(userId, identity);
+    return identity;
+  } catch (error) {
+    const conflictingKey = await loadPublicKey(userId);
+    if (!conflictingKey) throw error;
+    return conflictingKey.encryption_public_key === identity.encryptionPublicKey
+      && conflictingKey.signing_public_key === identity.signingPublicKey ? identity : null;
+  }
+}
+
+async function publishIdentity(userId, identity) {
+  await request("/rest/v1/member_keys", {
+    method: "POST",
+    body: {
+      user_id: userId,
+      encryption_public_key: identity.encryptionPublicKey,
+      signing_public_key: identity.signingPublicKey,
+    },
+    headers: { Prefer: "return=minimal" },
+  });
+}
+
 async function loadProfile() {
   if (!state.session?.access_token) return;
   const [profile] = await request("/rest/v1/profiles?select=id,display_name,status,role&id=eq." + encodeURIComponent(state.session.user.id));
@@ -48,12 +139,19 @@ async function loadMarketplace() {
   if (!state.profile || state.profile.status !== "approved") return;
   state.products = await request("/rest/v1/products?select=*&active=eq.true&order=created_at.desc");
   if (state.profile.role === "admin") {
-    state.orders = await request("/rest/v1/orders?select=*,profiles(display_name),products(name)&order=created_at.desc");
+    state.orders = await request("/rest/v1/orders?select=*,profiles(display_name),products(id,name,created_by)&order=created_at.desc");
+    state.orderFingerprints = Object.fromEntries(await Promise.all(state.orders.map(async (order) => [
+      order.id,
+      await fingerprintPublicKeys({
+        encryptionPublicKey: order.sender_encryption_public_key,
+        signingPublicKey: order.sender_signing_public_key,
+      }),
+    ])));
   }
 }
 
 function showError(message) {
-  const target = document.querySelector("[data-error]");
+  const target = document.querySelector("dialog[open] [data-error]") || document.querySelector("#auth-form [data-error]");
   if (target) {
     target.textContent = message;
     target.hidden = false;
@@ -262,6 +360,12 @@ function renderMarketplace() {
       <div class="market-actions">${admin ? '<button class="button button-secondary" data-admin-tab="members">Mitglieder verwalten</button><button class="button button-secondary" data-create-invite>Einladung erstellen</button>' : ""}
         <button class="icon-button" data-logout aria-label="Abmelden" title="Abmelden">↗</button></div>
     </section>
+    <section class="key-notice"><strong>${state.identity ? "Ende-zu-Ende-Schlüssel aktiv" : "Privater Schlüssel auf diesem Gerät nicht vorhanden"}</strong>
+      <p>${state.identity
+        ? "Dein privater Schlüssel bleibt in diesem Browser. Wird der Browser-Speicher gelöscht oder das Gerät verloren, sind verschlüsselte Nachrichten nicht wiederherstellbar."
+        : "Dieses Konto wurde auf einem anderen Gerät eingerichtet oder der lokale Schlüssel ging verloren. Nachrichten lassen sich hier nicht entschlüsseln und du kannst keine verschlüsselten Anfragen senden."}</p>
+      ${state.keyFingerprint ? `<small>Dein Schlüssel-Fingerabdruck: <code>${escapeHtml(state.keyFingerprint.match(/.{1,4}/g).join(" "))}</code></small>` : ""}
+    </section>
     <section class="qr-banner">
       <div class="qr-mark" aria-hidden="true"><span>▦</span></div>
       <div class="qr-copy"><span class="eyebrow">ZUGANG FÜR MITGLIEDER</span><h2>Teile den Marktplatz.</h2><p>Der QR-Code führt zur Anmeldung. Produkte sind nur nach persönlicher Freigabe sichtbar.</p></div>
@@ -275,7 +379,7 @@ function renderMarketplace() {
     <dialog id="qr-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">TEILE DEN MARKTPLATZ</span><h2>Mit einem einzigen Scan.</h2><p>Der QR-Code öffnet die Anmeldeseite. Jeder neue Zugang muss von dir freigegeben werden.</p><img class="qr-image" alt="QR-Code zur Anmeldeseite" /><p class="qr-url"></p><small>Der QR-Code enthält nur den Link zur Anmeldung — keine Zugangsdaten.</small></dialog>
     <dialog id="members-dialog" class="dialog dialog-wide"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ADMIN-BEREICH</span><h2>Mitglieder verwalten</h2><div id="members-list"></div></dialog>
     <dialog id="invite-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">EINMALIGE EINLADUNG</span><h2>Neues Mitglied einladen</h2><p>Dieser persönliche Link kann genau einmal verwendet werden und verfällt nach 7 Tagen.</p><input id="invite-url" readonly aria-label="Einladungslink" /><button class="button button-primary button-wide" data-copy-invite>Einladungslink kopieren</button></dialog>
-    <dialog id="product-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ANFRAGE SENDEN</span><h2 id="order-title"></h2><form id="order-form"><label class="field-label" for="order-message">Nachricht an den Anbieter</label><textarea id="order-message" rows="4" placeholder="Stell dich kurz vor oder frag nach Details …"></textarea><p class="form-error" data-error hidden></p><button class="button button-primary button-wide" type="submit">Anfrage senden <span aria-hidden="true">→</span></button></form></dialog>
+    <dialog id="product-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ANFRAGE SENDEN</span><h2 id="order-title"></h2><p>Die Nachricht wird vor dem Senden auf deinem Gerät verschlüsselt.</p><p class="key-fingerprint" id="provider-fingerprint"></p><form id="order-form"><label class="field-label" for="order-message">Nachricht an den Anbieter</label><textarea id="order-message" rows="4" placeholder="Stell dich kurz vor oder frag nach Details …" required></textarea><label class="fingerprint-check"><input id="verify-provider-key" type="checkbox" required /> Ich habe den Fingerabdruck des Anbieters über einen unabhängigen Weg überprüft.</label><p class="form-error" data-error hidden></p><button class="button button-primary button-wide" type="submit">Verschlüsselt anfragen <span aria-hidden="true">→</span></button></form></dialog>
     <div class="toast" role="status" aria-live="polite"></div>`;
   bindMarketplace();
   renderTab();
@@ -285,14 +389,53 @@ function renderTab() {
   const content = document.querySelector("#market-content");
   if (state.tab === "orders") {
     content.innerHTML = `<div class="section-heading"><div><span class="eyebrow">DEINE ÜBERSICHT</span><h2>Eingegangene Anfragen</h2></div></div>
-      ${state.orders.length ? `<div class="orders-list">${state.orders.map((order) => `<article class="order-row"><div><h3>${escapeHtml(order.products?.name || "Produkt")}</h3><p>${escapeHtml(order.profiles?.display_name || "Mitglied")} · ${escapeHtml(order.message || "Keine Nachricht")}</p></div><div class="order-meta"><strong>${money(order.price_at_request)}</strong><span class="order-status">${escapeHtml(orderStatusLabel(order.status))}</span></div></article>`).join("")}</div>` : '<p class="empty-state">Noch keine Anfragen.</p>'}`;
+      ${state.orders.length ? `<div class="orders-list">${state.orders.map((order) => `<article class="order-row"><div><h3>${escapeHtml(order.products?.name || "Produkt")}</h3><p>${escapeHtml(order.profiles?.display_name || "Mitglied")}</p><p data-order-message="${escapeHtml(order.id)}">Nachricht verschlüsselt.</p><small>Fingerabdruck des Absenders (extern abgleichen): ${escapeHtml(state.orderFingerprints[order.id].match(/.{1,4}/g).join(" "))}</small><label class="fingerprint-check"><input type="checkbox" data-verify-sender="${escapeHtml(order.id)}" /> Ich habe diesen Fingerabdruck unabhängig überprüft.</label>${state.identity ? `<button class="button button-small" data-decrypt-order="${escapeHtml(order.id)}" disabled>Nachricht entschlüsseln</button>` : ""}<small data-order-fingerprint="${escapeHtml(order.id)}"></small></div><div class="order-meta"><strong>${money(order.price_at_request)}</strong><span class="order-status">${escapeHtml(orderStatusLabel(order.status))}</span></div></article>`).join("")}</div>` : '<p class="empty-state">Noch keine Anfragen.</p>'}`;
+    document.querySelectorAll("[data-verify-sender]").forEach((checkbox) => {
+      checkbox.addEventListener("change", () => {
+        const decryptButton = document.querySelector(`[data-decrypt-order="${CSS.escape(checkbox.dataset.verifySender)}"]`);
+        if (decryptButton) decryptButton.disabled = !checkbox.checked;
+      });
+    });
+    document.querySelectorAll("[data-decrypt-order]").forEach((button) => {
+      button.addEventListener("click", () => decryptOrder(button.dataset.decryptOrder, button));
+    });
     return;
   }
   content.innerHTML = `<div class="section-heading"><div><span class="eyebrow">AUS DEINER GEMEINSCHAFT</span><h2>Entdecke etwas Gutes.</h2></div>
     ${state.profile.role === "admin" ? '<button class="button button-primary" data-add-product>+ Produkt hinzufügen</button>' : ""}</div>
     ${state.products.length ? `<div class="product-grid">${state.products.map(productCard).join("")}</div>` : '<p class="empty-state">Noch sind keine Produkte eingetragen. Schau bald wieder vorbei.</p>'}`;
-  document.querySelectorAll("[data-order]").forEach((button) => button.addEventListener("click", () => openOrder(button.dataset.order)));
+  document.querySelectorAll("[data-order]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await openOrder(button.dataset.order);
+    } catch (error) {
+      showError(error.message);
+    }
+  }));
   document.querySelector("[data-add-product]")?.addEventListener("click", addProduct);
+}
+
+async function decryptOrder(orderId, button) {
+  const order = state.orders.find((item) => item.id === orderId);
+  const verification = document.querySelector(`[data-verify-sender="${CSS.escape(orderId)}"]`);
+  if (!order || !state.identity || !verification?.checked) return;
+  button.disabled = true;
+  try {
+    const context = `${order.product_id}:${order.user_id}:${state.profile.id}`;
+    const plaintext = await decryptInquiry(order, state.identity, context);
+    document.querySelector(`[data-order-message="${CSS.escape(orderId)}"]`).textContent = plaintext;
+    const fingerprint = await fingerprintPublicKeys({
+      encryptionPublicKey: order.sender_encryption_public_key,
+      signingPublicKey: order.sender_signing_public_key,
+    });
+    document.querySelector(`[data-order-fingerprint="${CSS.escape(orderId)}"]`).textContent =
+      `Signatur geprüft. Fingerabdruck des Absenders (extern abgleichen): ${fingerprint.match(/.{1,4}/g).join(" ")}`;
+    button.remove();
+  } catch (error) {
+    document.querySelector(`[data-order-message="${CSS.escape(orderId)}"]`).textContent =
+      "Nachricht konnte nicht authentifiziert oder entschlüsselt werden.";
+    button.disabled = false;
+    toast(error.message);
+  }
 }
 
 function bindMarketplace() {
@@ -320,20 +463,46 @@ function bindMarketplace() {
 async function openOrder(id) {
   const product = state.products.find((item) => item.id === id);
   if (!product) return;
+  if (!state.identity) return showError("Auf diesem Gerät ist kein privater Schlüssel vorhanden. Ohne ihn sind verschlüsselte Anfragen nicht möglich.");
+  let recipientKey;
+  try {
+    recipientKey = await loadPublicKey(product.created_by);
+  } catch (error) {
+    return showError(error.message);
+  }
+  if (!recipientKey) return showError("Der Anbieter hat noch keinen Verschlüsselungsschlüssel eingerichtet.");
   const dialog = document.querySelector("#product-dialog");
   document.querySelector("#order-title").textContent = `Anfrage für ${product.name}`;
+  const providerFingerprint = await fingerprintPublicKeys({
+    encryptionPublicKey: recipientKey.encryption_public_key,
+    signingPublicKey: recipientKey.signing_public_key,
+  });
+  document.querySelector("#provider-fingerprint").textContent =
+    `Fingerabdruck des Anbieters: ${providerFingerprint.match(/.{1,4}/g).join(" ")}`;
+  document.querySelector("#order-form").reset();
+  document.querySelector("#order-form [data-error]").hidden = true;
+  document.querySelector("#verify-provider-key").checked = false;
   const form = document.querySelector("#order-form");
   form.onsubmit = async (event) => {
     event.preventDefault();
     const button = form.querySelector("button");
     button.disabled = true;
     try {
+      const message = document.querySelector("#order-message").value.trim();
+      if (!message) throw new Error("Bitte gib eine Nachricht ein.");
+      const context = `${product.id}:${state.profile.id}:${product.created_by}`;
+      const encrypted = await encryptInquiry(message, state.identity, recipientKey.encryption_public_key, context);
       await request("/rest/v1/orders", {
         method: "POST",
-        body: { product_id: product.id, user_id: state.profile.id, message: document.querySelector("#order-message").value.trim() },
+        body: {
+          product_id: product.id,
+          user_id: state.profile.id,
+          ...encrypted,
+        },
         headers: { Prefer: "return=minimal" },
       });
       dialog.close();
+      form.reset();
       toast("Deine Anfrage wurde gesendet.");
     } catch (error) {
       showError(error.message);
@@ -441,6 +610,11 @@ async function logout() {
   state.session = null;
   state.profile = null;
   state.products = [];
+  state.orders = [];
+  state.orderFingerprints = {};
+  state.identity = null;
+  state.keyFingerprint = "";
+  state.tab = "products";
   renderSetup();
 }
 
@@ -455,6 +629,14 @@ async function render() {
       return renderSetup();
     }
     if (state.profile.status !== "approved") return renderPending();
+    state.identity = await ensureIdentity(state.profile.id);
+    const ownPublicKey = await loadPublicKey(state.profile.id);
+    state.keyFingerprint = ownPublicKey
+      ? await fingerprintPublicKeys({
+        encryptionPublicKey: ownPublicKey.encryption_public_key,
+        signingPublicKey: ownPublicKey.signing_public_key,
+      })
+      : "";
     await loadMarketplace();
     renderMarketplace();
   } catch (error) {
