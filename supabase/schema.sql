@@ -92,7 +92,7 @@ begin
   from public.products
   where id = new.product_id and active;
   if new.price_at_request is null then
-    raise exception 'Product is unavailable';
+    raise exception 'Das Produkt ist nicht verfügbar';
   end if;
   return new;
 end;
@@ -102,33 +102,33 @@ create trigger set_order_price_before_insert
   before insert on public.orders
   for each row execute procedure public.set_order_price();
 
-create policy "Members can read own profile and admins can read all"
+create policy "Mitglieder lesen eigenes Profil, Admins lesen alle Profile"
   on public.profiles for select to authenticated
   using (id = (select auth.uid()) or (select public.is_admin()));
 
-create policy "Admins can approve members"
+create policy "Admins können Mitglieder freigeben"
   on public.profiles for update to authenticated
   using ((select public.is_admin()))
   with check (role = 'member' and status in ('pending', 'approved', 'rejected'));
 
-create policy "Approved members can read active products"
+create policy "Freigegebene Mitglieder lesen aktive Produkte"
   on public.products for select to authenticated
   using (((select public.is_approved_member()) and active) or (select public.is_admin()));
 
-create policy "Admins can add products"
+create policy "Admins können Produkte hinzufügen"
   on public.products for insert to authenticated
   with check ((select public.is_admin()) and created_by = (select auth.uid()));
 
-create policy "Admins can update products"
+create policy "Admins können Produkte aktualisieren"
   on public.products for update to authenticated
   using ((select public.is_admin()))
   with check ((select public.is_admin()));
 
-create policy "Admins can delete products"
+create policy "Admins können Produkte löschen"
   on public.products for delete to authenticated
   using ((select public.is_admin()));
 
-create policy "Members can create their own requests"
+create policy "Mitglieder können eigene Anfragen erstellen"
   on public.orders for insert to authenticated
   with check (
     user_id = (select auth.uid())
@@ -136,11 +136,11 @@ create policy "Members can create their own requests"
     and exists (select 1 from public.products where id = product_id and active)
   );
 
-create policy "Members can read their requests and admins can read all"
+create policy "Mitglieder lesen eigene Anfragen, Admins lesen alle Anfragen"
   on public.orders for select to authenticated
   using (user_id = (select auth.uid()) or (select public.is_admin()));
 
-create policy "Admins can update requests"
+create policy "Admins können Anfragen aktualisieren"
   on public.orders for update to authenticated
   using ((select public.is_admin()))
   with check ((select public.is_admin()));
@@ -153,6 +153,6 @@ grant select, update on public.orders to authenticated;
 revoke insert on public.orders from authenticated;
 grant insert (user_id, product_id, message) on public.orders to authenticated;
 
--- After registering your account, promote it once in the Supabase SQL editor:
+-- Nach der Registrierung das Konto einmalig im Supabase SQL Editor zum Admin machen:
 -- update public.profiles set role = 'admin', status = 'approved'
 -- where id = (select id from auth.users where email = 'YOUR_EMAIL');

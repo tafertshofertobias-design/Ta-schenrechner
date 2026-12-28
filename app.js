@@ -66,6 +66,14 @@ function money(value) {
   return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(value);
 }
 
+function memberStatusLabel(status) {
+  return ({ pending: "Wird geprüft", approved: "Freigegeben", rejected: "Abgelehnt" })[status] || status;
+}
+
+function orderStatusLabel(status) {
+  return ({ new: "Neu", contacted: "Kontaktiert", completed: "Abgeschlossen", cancelled: "Storniert" })[status] || status;
+}
+
 function renderSetup() {
   app.innerHTML = `
     <section class="welcome-layout">
@@ -223,7 +231,7 @@ function renderMarketplace() {
       ${admin ? '<button class="market-tab" data-tab="orders">Anfragen <span>' + state.orders.length + '</span></button>' : ""}
     </nav>
     <section class="market-content" id="market-content"></section>
-    <dialog id="qr-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">TEILE DEN MARKTPLATZ</span><h2>Ein Scan entfernt.</h2><p>Der QR-Code öffnet die Anmeldeseite. Jeder neue Zugang muss von dir freigegeben werden.</p><img class="qr-image" alt="QR-Code zur Anmeldeseite" /><p class="qr-url"></p><small>Der QR-Code enthält nur den Link zur Anmeldung — keine Zugangsdaten.</small></dialog>
+    <dialog id="qr-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">TEILE DEN MARKTPLATZ</span><h2>Mit einem einzigen Scan.</h2><p>Der QR-Code öffnet die Anmeldeseite. Jeder neue Zugang muss von dir freigegeben werden.</p><img class="qr-image" alt="QR-Code zur Anmeldeseite" /><p class="qr-url"></p><small>Der QR-Code enthält nur den Link zur Anmeldung — keine Zugangsdaten.</small></dialog>
     <dialog id="members-dialog" class="dialog dialog-wide"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ADMIN-BEREICH</span><h2>Mitglieder verwalten</h2><div id="members-list"></div></dialog>
     <dialog id="product-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ANFRAGE SENDEN</span><h2 id="order-title"></h2><form id="order-form"><label class="field-label" for="order-message">Nachricht an den Anbieter</label><textarea id="order-message" rows="4" placeholder="Stell dich kurz vor oder frag nach Details …"></textarea><p class="form-error" data-error hidden></p><button class="button button-primary button-wide" type="submit">Anfrage senden <span aria-hidden="true">→</span></button></form></dialog>
     <div class="toast" role="status" aria-live="polite"></div>`;
@@ -235,7 +243,7 @@ function renderTab() {
   const content = document.querySelector("#market-content");
   if (state.tab === "orders") {
     content.innerHTML = `<div class="section-heading"><div><span class="eyebrow">DEINE ÜBERSICHT</span><h2>Eingegangene Anfragen</h2></div></div>
-      ${state.orders.length ? `<div class="orders-list">${state.orders.map((order) => `<article class="order-row"><div><h3>${escapeHtml(order.products?.name || "Produkt")}</h3><p>${escapeHtml(order.profiles?.display_name || "Mitglied")} · ${escapeHtml(order.message || "Keine Nachricht")}</p></div><div class="order-meta"><strong>${money(order.price_at_request)}</strong><span class="order-status">${escapeHtml(order.status)}</span></div></article>`).join("")}</div>` : '<p class="empty-state">Noch keine Anfragen.</p>'}`;
+      ${state.orders.length ? `<div class="orders-list">${state.orders.map((order) => `<article class="order-row"><div><h3>${escapeHtml(order.products?.name || "Produkt")}</h3><p>${escapeHtml(order.profiles?.display_name || "Mitglied")} · ${escapeHtml(order.message || "Keine Nachricht")}</p></div><div class="order-meta"><strong>${money(order.price_at_request)}</strong><span class="order-status">${escapeHtml(orderStatusLabel(order.status))}</span></div></article>`).join("")}</div>` : '<p class="empty-state">Noch keine Anfragen.</p>'}`;
     return;
   }
   content.innerHTML = `<div class="section-heading"><div><span class="eyebrow">AUS DEINER GEMEINSCHAFT</span><h2>Entdecke etwas Gutes.</h2></div>
@@ -279,7 +287,7 @@ async function openOrder(id) {
     try {
       await request("/rest/v1/orders", {
         method: "POST",
-        body: { product_id: product.id, user_id: state.profile.id, message: document.querySelector("#order-message").value.trim(), price_at_request: product.price },
+        body: { product_id: product.id, user_id: state.profile.id, message: document.querySelector("#order-message").value.trim() },
         headers: { Prefer: "return=minimal" },
       });
       dialog.close();
@@ -321,7 +329,7 @@ async function showMembers() {
   dialog.showModal();
   try {
     const members = await request("/rest/v1/profiles?select=id,display_name,status,created_at&role=eq.member&order=created_at.desc");
-    list.innerHTML = members.length ? `<div class="members-list">${members.map((member) => `<article class="member-row"><div><strong>${escapeHtml(member.display_name || "Ohne Namen")}</strong><span>${escapeHtml(member.status)}</span></div>${member.status === "pending" ? `<button class="button button-small" data-approve="${escapeHtml(member.id)}">Freigeben</button>` : ""}</article>`).join("")}</div>` : '<p class="empty-state">Noch keine Mitglieder registriert.</p>';
+    list.innerHTML = members.length ? `<div class="members-list">${members.map((member) => `<article class="member-row"><div><strong>${escapeHtml(member.display_name || "Ohne Namen")}</strong><span>${escapeHtml(memberStatusLabel(member.status))}</span></div>${member.status === "pending" ? `<button class="button button-small" data-approve="${escapeHtml(member.id)}">Freigeben</button>` : ""}</article>`).join("")}</div>` : '<p class="empty-state">Noch keine Mitglieder registriert.</p>';
     list.querySelectorAll("[data-approve]").forEach((button) => button.addEventListener("click", async () => {
       try {
         await request(`/rest/v1/profiles?id=eq.${encodeURIComponent(button.dataset.approve)}`, {
@@ -351,7 +359,7 @@ async function logout() {
       await request("/auth/v1/logout", { method: "POST" });
     }
   } catch (error) {
-    console.error("Supabase sign-out failed:", error);
+    console.error("Abmeldung bei Supabase fehlgeschlagen:", error);
   }
   localStorage.removeItem(storageKey);
   state.session = null;

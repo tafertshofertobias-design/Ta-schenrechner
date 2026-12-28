@@ -12,7 +12,7 @@ Ein erster Web-MVP für Produkte und Dienstleistungen mit Preisen, Anfragen ohne
 
 ## Zugriff und QR-Code
 
-Der QR-Code führt zur Anmeldeseite und enthält keine Zugangsdaten. Neue Konten sind standardmäßig `pending`; erst ein Admin kann sie freischalten. Die RLS-Regeln schützen Produktdaten und Anfragen auch dann, wenn jemand die Supabase-API direkt aufruft. Ein QR-Code selbst ist kein Verschlüsselungsverfahren und sollte keine geheimen Tokens oder personenbezogenen Daten enthalten.
+Der QR-Code führt zur Anmeldeseite und enthält keine Zugangsdaten. Jede Person mit dem Link kann ein Konto beantragen; neue Konten sind standardmäßig `pending` und sehen den Marktplatz erst nach persönlicher Freigabe durch einen Admin. Aktiviere in Supabase Auth die E-Mail-Bestätigung und schütze Admin-Konten mit einem starken, einzigartigen Passwort. Die RLS-Regeln schützen Produktdaten und Anfragen auch dann, wenn jemand die Supabase-API direkt aufruft. Ein QR-Code selbst ist kein Verschlüsselungsverfahren und sollte keine geheimen Tokens oder personenbezogenen Daten enthalten.
 
 Die aktuelle QR-Vorschau wird über einen QR-Bilddienst erzeugt und übermittelt ausschließlich die öffentliche URL der Anmeldeseite. Für eine vollständig lokale QR-Erzeugung sollte vor einem öffentlichen Rollout eine geprüfte QR-Bibliothek eingebunden werden.
 
