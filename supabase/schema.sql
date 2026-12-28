@@ -34,9 +34,20 @@ create table public.orders (
   created_at timestamptz not null default now()
 );
 
+create table public.invitations (
+  id uuid primary key default gen_random_uuid(),
+  token_hash text not null unique check (char_length(token_hash) = 64),
+  created_by uuid not null references public.profiles (id),
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  used_by uuid references public.profiles (id)
+);
+
 alter table public.profiles enable row level security;
 alter table public.products enable row level security;
 alter table public.orders enable row level security;
+alter table public.invitations enable row level security;
 
 create or replace function public.is_admin()
 returns boolean
@@ -70,7 +81,24 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  invite_hash text;
 begin
+  invite_hash := lower(new.raw_user_meta_data ->> 'invite_hash');
+  if invite_hash is null or char_length(invite_hash) <> 64 then
+    raise exception 'Für die Registrierung ist eine Einladung erforderlich';
+  end if;
+
+  update public.invitations
+  set used_at = now(), used_by = new.id
+  where token_hash = invite_hash
+    and used_at is null
+    and used_by is null
+    and expires_at > now();
+  if not found then
+    raise exception 'Die Einladung ist ungültig oder abgelaufen';
+  end if;
+
   insert into public.profiles (id, display_name)
   values (new.id, coalesce(new.raw_user_meta_data ->> 'display_name', ''));
   return new;
@@ -145,11 +173,17 @@ create policy "Admins können Anfragen aktualisieren"
   using ((select public.is_admin()))
   with check ((select public.is_admin()));
 
+create policy "Admins verwalten Einladungen"
+  on public.invitations for all to authenticated
+  using ((select public.is_admin()))
+  with check ((select public.is_admin()) and created_by = (select auth.uid()));
+
 revoke update on public.profiles from authenticated;
 grant update (status) on public.profiles to authenticated;
 grant select, insert on public.profiles to authenticated;
 grant select, insert, update, delete on public.products to authenticated;
 grant select, update on public.orders to authenticated;
+grant select, insert, delete on public.invitations to authenticated;
 revoke insert on public.orders from authenticated;
 grant insert (user_id, product_id, message) on public.orders to authenticated;
 

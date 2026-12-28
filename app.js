@@ -74,6 +74,17 @@ function orderStatusLabel(status) {
   return ({ new: "Neu", contacted: "Kontaktiert", completed: "Abgeschlossen", cancelled: "Storniert" })[status] || status;
 }
 
+async function sha256(value) {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function createInviteToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function renderSetup() {
   app.innerHTML = `
     <section class="welcome-layout">
@@ -100,10 +111,12 @@ function renderSetup() {
         <form id="auth-form">
           <label class="field-label" for="display-name" id="name-label" hidden>Dein Name</label>
           <input id="display-name" name="name" autocomplete="name" placeholder="Vor- und Nachname" hidden />
+          <label class="field-label" for="invite-code" id="invite-label" hidden>Einladungscode</label>
+          <input id="invite-code" name="invite" autocomplete="off" placeholder="Einladungslink-Code" hidden />
           <label class="field-label" for="email">E-Mail-Adresse</label>
           <input id="email" name="email" type="email" autocomplete="email" placeholder="du@beispiel.de" required />
           <label class="field-label" for="password">Passwort</label>
-          <input id="password" name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Mindestens 8 Zeichen" required />
+          <input id="password" name="password" type="password" autocomplete="current-password" minlength="12" placeholder="Mindestens 12 Zeichen" required />
           <p class="form-error" data-error hidden></p>
           <button class="button button-primary button-wide" type="submit" id="submit-auth">Anmelden <span aria-hidden="true">→</span></button>
         </form>
@@ -121,6 +134,11 @@ function renderSetup() {
 
 function bindAuth() {
   let mode = "login";
+  const inviteFromUrl = new URL(location.href).searchParams.get("invite")?.trim();
+  if (inviteFromUrl) {
+    document.querySelector("#invite-code").value = inviteFromUrl;
+    mode = "signup";
+  }
   document.querySelectorAll("[data-mode]").forEach((button) => {
     button.addEventListener("click", () => {
       mode = button.dataset.mode;
@@ -132,6 +150,9 @@ function bindAuth() {
       document.querySelector("#name-label").hidden = !signup;
       document.querySelector("#display-name").hidden = !signup;
       document.querySelector("#display-name").required = signup;
+      document.querySelector("#invite-label").hidden = !signup;
+      document.querySelector("#invite-code").hidden = !signup;
+      document.querySelector("#invite-code").required = signup;
       document.querySelector("#password").autocomplete = signup ? "new-password" : "current-password";
       document.querySelector("#auth-title").textContent = signup ? "Werde Teil davon." : "Schön, dass du da bist.";
       document.querySelector("#auth-subtitle").textContent = signup
@@ -143,19 +164,39 @@ function bindAuth() {
       document.querySelector("[data-error]").hidden = true;
     });
   });
+  if (mode === "signup") {
+    document.querySelectorAll("[data-mode]").forEach((tab) => {
+      const signup = tab.dataset.mode === "signup";
+      tab.classList.toggle("is-active", signup);
+      tab.setAttribute("aria-selected", String(signup));
+    });
+    document.querySelector("#name-label").hidden = false;
+    document.querySelector("#display-name").hidden = false;
+    document.querySelector("#display-name").required = true;
+    document.querySelector("#invite-label").hidden = false;
+    document.querySelector("#invite-code").hidden = false;
+    document.querySelector("#invite-code").required = true;
+    document.querySelector("#password").autocomplete = "new-password";
+    document.querySelector("#auth-title").textContent = "Werde Teil davon.";
+    document.querySelector("#auth-subtitle").textContent = "Dein Konto wird nach Prüfung persönlich freigeschaltet.";
+    document.querySelector("#submit-auth").innerHTML = 'Zugang beantragen <span aria-hidden="true">→</span>';
+  }
   document.querySelector("#auth-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!configured()) return showError("Die Plattform ist noch nicht mit Supabase verbunden.");
     const form = new FormData(event.currentTarget);
     const email = String(form.get("email")).trim();
     const password = String(form.get("password"));
+    const invite = mode === "signup" ? String(form.get("invite")).trim() : "";
+    if (mode === "signup" && !invite) return showError("Für die Registrierung benötigst du einen gültigen Einladungscode.");
     const button = document.querySelector("#submit-auth");
     button.disabled = true;
     try {
+      const inviteHash = mode === "signup" ? await sha256(invite) : null;
       const result = await request(`/auth/v1/${mode === "signup" ? "signup" : "token?grant_type=password"}`, {
         method: "POST",
         body: mode === "signup"
-          ? { email, password, data: { display_name: String(form.get("name")).trim() } }
+          ? { email, password, data: { display_name: String(form.get("name")).trim(), invite_hash: inviteHash } }
           : { email, password },
       });
       if (mode === "signup") {
@@ -218,7 +259,7 @@ function renderMarketplace() {
       <div><span class="eyebrow"><span class="eyebrow-dot"></span> DEIN MARKTPLATZ</span>
         <h1>Hallo, ${escapeHtml(state.profile.display_name?.split(" ")[0] || "schön, dass du da bist")}.</h1>
         <p>Entdecke, was es Neues in deiner Gemeinschaft gibt.</p></div>
-      <div class="market-actions">${admin ? '<button class="button button-secondary" data-admin-tab="members">Mitglieder verwalten</button>' : ""}
+      <div class="market-actions">${admin ? '<button class="button button-secondary" data-admin-tab="members">Mitglieder verwalten</button><button class="button button-secondary" data-create-invite>Einladung erstellen</button>' : ""}
         <button class="icon-button" data-logout aria-label="Abmelden" title="Abmelden">↗</button></div>
     </section>
     <section class="qr-banner">
@@ -233,6 +274,7 @@ function renderMarketplace() {
     <section class="market-content" id="market-content"></section>
     <dialog id="qr-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">TEILE DEN MARKTPLATZ</span><h2>Mit einem einzigen Scan.</h2><p>Der QR-Code öffnet die Anmeldeseite. Jeder neue Zugang muss von dir freigegeben werden.</p><img class="qr-image" alt="QR-Code zur Anmeldeseite" /><p class="qr-url"></p><small>Der QR-Code enthält nur den Link zur Anmeldung — keine Zugangsdaten.</small></dialog>
     <dialog id="members-dialog" class="dialog dialog-wide"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ADMIN-BEREICH</span><h2>Mitglieder verwalten</h2><div id="members-list"></div></dialog>
+    <dialog id="invite-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">EINMALIGE EINLADUNG</span><h2>Neues Mitglied einladen</h2><p>Dieser persönliche Link kann genau einmal verwendet werden und verfällt nach 7 Tagen.</p><input id="invite-url" readonly aria-label="Einladungslink" /><button class="button button-primary button-wide" data-copy-invite>Einladungslink kopieren</button></dialog>
     <dialog id="product-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ANFRAGE SENDEN</span><h2 id="order-title"></h2><form id="order-form"><label class="field-label" for="order-message">Nachricht an den Anbieter</label><textarea id="order-message" rows="4" placeholder="Stell dich kurz vor oder frag nach Details …"></textarea><p class="form-error" data-error hidden></p><button class="button button-primary button-wide" type="submit">Anfrage senden <span aria-hidden="true">→</span></button></form></dialog>
     <div class="toast" role="status" aria-live="polite"></div>`;
   bindMarketplace();
@@ -265,6 +307,7 @@ function bindMarketplace() {
     dialog.showModal();
   });
   document.querySelector("[data-admin-tab]")?.addEventListener("click", showMembers);
+  document.querySelector("[data-create-invite]")?.addEventListener("click", createInvite);
   document.querySelectorAll("[data-close-dialog]").forEach((button) =>
     button.addEventListener("click", () => button.closest("dialog").close()));
   document.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
@@ -317,6 +360,39 @@ async function addProduct() {
     state.products = await request("/rest/v1/products?select=*&active=eq.true&order=created_at.desc");
     renderTab();
     toast("Produkt wurde hinzugefügt.");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function createInvite() {
+  const token = createInviteToken();
+  const tokenHash = await sha256(token);
+  try {
+    await request("/rest/v1/invitations", {
+      method: "POST",
+      body: {
+        token_hash: tokenHash,
+        created_by: state.profile.id,
+        expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      },
+      headers: { Prefer: "return=minimal" },
+    });
+    const url = `${location.origin}${location.pathname}?invite=${encodeURIComponent(token)}`;
+    const dialog = document.querySelector("#invite-dialog");
+    const input = document.querySelector("#invite-url");
+    input.value = url;
+    dialog.showModal();
+    document.querySelector("[data-copy-invite]").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(url);
+        toast("Einladungslink wurde kopiert.");
+      } catch {
+        input.select();
+        document.execCommand("copy");
+        toast("Einladungslink wurde kopiert.");
+      }
+    };
   } catch (error) {
     toast(error.message);
   }
