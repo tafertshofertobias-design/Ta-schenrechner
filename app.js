@@ -1,8 +1,21 @@
+import qrcode from "./vendor/qrcode-generator.mjs";
+
 const app = document.querySelector("#app");
 const config = window.APP_CONFIG ?? {};
 const storageKey = "nahgut-session";
+
+function readSession() {
+  try {
+    const session = JSON.parse(sessionStorage.getItem(storageKey) || "null");
+    return session && typeof session === "object" ? session : null;
+  } catch {
+    sessionStorage.removeItem(storageKey);
+    return null;
+  }
+}
+
 const state = {
-  session: JSON.parse(localStorage.getItem(storageKey) || "null"),
+  session: readSession(),
   profile: null,
   products: [],
   orders: [],
@@ -15,16 +28,69 @@ function escapeHtml(value = "") {
   })[char]);
 }
 
+function localDevelopmentHost(hostname = location.hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+}
+
+function isSecurePage() {
+  return location.protocol === "https:" || (location.protocol === "http:" && localDevelopmentHost());
+}
+
+function getSupabaseUrl() {
+  if (!config.supabaseUrl) throw new Error("Die Supabase-URL ist noch nicht konfiguriert.");
+  let url;
+  try {
+    url = new URL(config.supabaseUrl);
+  } catch {
+    throw new Error("Die Supabase-URL ist ungültig.");
+  }
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && localDevelopmentHost(url.hostname))) {
+    throw new Error("Supabase muss über HTTPS verbunden sein. HTTP ist nur für localhost erlaubt.");
+  }
+  if (url.username || url.password) {
+    throw new Error("Die Supabase-URL darf keine eingebetteten Zugangsdaten enthalten.");
+  }
+  return url.origin;
+}
+
+function getPublicApiKey() {
+  const key = config.supabaseAnonKey;
+  if (!key) throw new Error("Der öffentliche Supabase anon/publishable key ist nicht konfiguriert.");
+  if (/^sb_secret_/i.test(key)) {
+    throw new Error("Ein Supabase secret/service-role key darf niemals im Browser verwendet werden.");
+  }
+  const payload = key.split(".")[1];
+  if (payload) {
+    let claims;
+    try {
+      const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+      claims = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")));
+    } catch {
+      throw new Error("Der Supabase API key hat ein ungültiges Format.");
+    }
+    if (claims.role === "service_role") {
+      throw new Error("Ein Supabase secret/service-role key darf niemals im Browser verwendet werden.");
+    }
+  }
+  return key;
+}
+
 function configured() {
-  return Boolean(config.supabaseUrl && config.supabaseAnonKey);
+  try {
+    getSupabaseUrl();
+    getPublicApiKey();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function request(path, { method = "GET", body, token, headers = {} } = {}) {
-  const response = await fetch(`${config.supabaseUrl}${path}`, {
+  const response = await fetch(`${getSupabaseUrl()}${path}`, {
     method,
     headers: {
-      apikey: config.supabaseAnonKey,
-      Authorization: `Bearer ${token || state.session?.access_token || config.supabaseAnonKey}`,
+      apikey: getPublicApiKey(),
+      Authorization: `Bearer ${token || state.session?.access_token || getPublicApiKey()}`,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...headers,
     },
@@ -126,18 +192,29 @@ function renderSetup() {
     <p class="setup-notice" data-setup-notice></p>`;
 
   if (!configured()) {
-    document.querySelector("[data-setup-notice]").textContent =
-      "Zum Verbinden: Supabase-Projekt einrichten und URL sowie anon key in config.js eintragen. Anleitung: README.md";
+    let message = "Zum Verbinden: Supabase-Projekt einrichten und URL sowie anon key in config.js eintragen. Anleitung: README.md";
+    if (config.supabaseUrl) {
+      try {
+        getSupabaseUrl();
+        getPublicApiKey();
+      } catch (error) {
+        message = error.message;
+      }
+    }
+    document.querySelector("[data-setup-notice]").textContent = message;
   }
   bindAuth();
 }
 
 function bindAuth() {
   let mode = "login";
-  const inviteFromUrl = new URL(location.href).searchParams.get("invite")?.trim();
+  const inviteFromUrl = new URLSearchParams(location.hash.slice(1)).get("invite")?.trim();
   if (inviteFromUrl) {
     document.querySelector("#invite-code").value = inviteFromUrl;
     mode = "signup";
+    const cleanUrl = new URL(location.href);
+    cleanUrl.hash = "";
+    history.replaceState(null, "", cleanUrl);
   }
   document.querySelectorAll("[data-mode]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -202,7 +279,7 @@ function bindAuth() {
       if (mode === "signup") {
         if (result.access_token) {
           state.session = result;
-          localStorage.setItem(storageKey, JSON.stringify(result));
+          sessionStorage.setItem(storageKey, JSON.stringify(result));
           await loadProfile();
           render();
         } else {
@@ -211,7 +288,7 @@ function bindAuth() {
         }
       } else {
         state.session = result;
-        localStorage.setItem(storageKey, JSON.stringify(result));
+        sessionStorage.setItem(storageKey, JSON.stringify(result));
         await loadProfile();
         await render();
       }
@@ -274,7 +351,7 @@ function renderMarketplace() {
     <section class="market-content" id="market-content"></section>
     <dialog id="qr-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">TEILE DEN MARKTPLATZ</span><h2>Mit einem einzigen Scan.</h2><p>Der QR-Code öffnet die Anmeldeseite. Jeder neue Zugang muss von dir freigegeben werden.</p><img class="qr-image" alt="QR-Code zur Anmeldeseite" /><p class="qr-url"></p><small>Der QR-Code enthält nur den Link zur Anmeldung — keine Zugangsdaten.</small></dialog>
     <dialog id="members-dialog" class="dialog dialog-wide"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ADMIN-BEREICH</span><h2>Mitglieder verwalten</h2><div id="members-list"></div></dialog>
-    <dialog id="invite-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">EINMALIGE EINLADUNG</span><h2>Neues Mitglied einladen</h2><p>Dieser persönliche Link kann genau einmal verwendet werden und verfällt nach 7 Tagen.</p><input id="invite-url" readonly aria-label="Einladungslink" /><button class="button button-primary button-wide" data-copy-invite>Einladungslink kopieren</button></dialog>
+    <dialog id="invite-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">EINMALIGE EINLADUNG</span><h2>Neues Mitglied einladen</h2><p>Dieser persönliche Link kann genau einmal verwendet werden und verfällt nach 7 Tagen.</p><img class="qr-image invite-qr" alt="QR-Code für den einmaligen Einladungslink" /><input id="invite-url" readonly aria-label="Einladungslink" /><button class="button button-primary button-wide" data-copy-invite>Einladungslink kopieren</button></dialog>
     <dialog id="product-dialog" class="dialog"><button class="dialog-close" data-close-dialog aria-label="Schließen">×</button><span class="eyebrow">ANFRAGE SENDEN</span><h2 id="order-title"></h2><form id="order-form"><label class="field-label" for="order-message">Nachricht an den Anbieter</label><textarea id="order-message" rows="4" placeholder="Stell dich kurz vor oder frag nach Details …"></textarea><p class="form-error" data-error hidden></p><button class="button button-primary button-wide" type="submit">Anfrage senden <span aria-hidden="true">→</span></button></form></dialog>
     <div class="toast" role="status" aria-live="polite"></div>`;
   bindMarketplace();
@@ -301,8 +378,10 @@ function bindMarketplace() {
     const dialog = document.querySelector("#qr-dialog");
     const url = `${location.origin}${location.pathname}`;
     const image = document.querySelector(".qr-image");
-    image.src = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(url)}`;
-    image.onerror = () => showError("Der QR-Code konnte nicht geladen werden.");
+    const qr = qrcode(0, "M");
+    qr.addData(url);
+    qr.make();
+    image.src = qr.createDataURL(6, 4);
     document.querySelector(".qr-url").textContent = url;
     dialog.showModal();
   });
@@ -378,9 +457,13 @@ async function createInvite() {
       },
       headers: { Prefer: "return=minimal" },
     });
-    const url = `${location.origin}${location.pathname}?invite=${encodeURIComponent(token)}`;
+    const url = `${location.origin}${location.pathname}#invite=${encodeURIComponent(token)}`;
     const dialog = document.querySelector("#invite-dialog");
     const input = document.querySelector("#invite-url");
+    const qr = qrcode(0, "M");
+    qr.addData(url);
+    qr.make();
+    document.querySelector(".invite-qr").src = qr.createDataURL(5, 4);
     input.value = url;
     dialog.showModal();
     document.querySelector("[data-copy-invite]").onclick = async () => {
@@ -437,7 +520,7 @@ async function logout() {
   } catch (error) {
     console.error("Abmeldung bei Supabase fehlgeschlagen:", error);
   }
-  localStorage.removeItem(storageKey);
+  sessionStorage.removeItem(storageKey);
   state.session = null;
   state.profile = null;
   state.products = [];
@@ -445,12 +528,16 @@ async function logout() {
 }
 
 async function render() {
+  if (!isSecurePage()) {
+    app.innerHTML = `<section class="status-card"><span class="eyebrow">SICHERE VERBINDUNG ERFORDERLICH</span><h2>Diese Seite muss über HTTPS geöffnet werden.</h2><p>Anmeldedaten und Sitzungstoken werden nur über eine verschlüsselte Verbindung übertragen. Für lokale Entwicklung ist HTTP auf localhost erlaubt.</p></section>`;
+    return;
+  }
   if (!configured()) return renderSetup();
   if (!state.session?.access_token) return renderSetup();
   try {
     await loadProfile();
     if (!state.profile) {
-      localStorage.removeItem(storageKey);
+      sessionStorage.removeItem(storageKey);
       state.session = null;
       return renderSetup();
     }
@@ -459,7 +546,7 @@ async function render() {
     renderMarketplace();
   } catch (error) {
     if (error.message.toLowerCase().includes("jwt") || error.message.toLowerCase().includes("token")) {
-      localStorage.removeItem(storageKey);
+      sessionStorage.removeItem(storageKey);
       state.session = null;
       return renderSetup();
     }

@@ -8,7 +8,7 @@ Ein erster Web-MVP für Produkte und Dienstleistungen mit Preisen, Anfragen ohne
 2. Registriere dein Konto über die App. Mache dieses Konto anschließend einmalig zum Admin, indem du den kommentierten SQL-Befehl am Ende von `supabase/schema.sql` mit deiner E-Mail im Supabase SQL Editor ausführst.
 3. Trage Projekt-URL und den öffentlichen **anon/publishable key** in `config.js` ein. Verwende niemals den `service_role`-Key im Browser.
 4. Starte einen lokalen Webserver im Repository, zum Beispiel `python3 -m http.server 8000`, und öffne `http://localhost:8000`.
-5. In Supabase Auth muss die lokale und später produktive URL als erlaubte Redirect-/Site-URL eingetragen werden. Für den Produktivbetrieb die App ausschließlich über HTTPS bereitstellen.
+5. In Supabase Auth muss die lokale und später produktive URL als erlaubte Redirect-/Site-URL eingetragen werden. Für den Produktivbetrieb die App ausschließlich über HTTPS bereitstellen. Die App blockiert HTTP außerhalb von localhost und akzeptiert Supabase-HTTP-Verbindungen ausschließlich zu localhost.
 
 ## Zugriff und QR-Code
 
@@ -16,7 +16,9 @@ Der QR-Code führt zur Anmeldeseite, enthält aber keinen geheimen Einladungscod
 
 Aktiviere in Supabase Auth unbedingt die E-Mail-Bestätigung, verwende eine Mindestlänge von mindestens 12 Zeichen und erhöhe den Rate-Limit-Schutz für Auth-Anfragen. Schütze Admin-Konten mit einem starken, einzigartigen Passwort und Mehrfaktor-Authentifizierung. Die RLS-Regeln schützen Produktdaten und Anfragen auch dann, wenn jemand die Supabase-API direkt aufruft.
 
-Die aktuelle QR-Vorschau wird über einen QR-Bilddienst erzeugt und übermittelt ausschließlich die öffentliche URL der Anmeldeseite. Für eine vollständig lokale QR-Erzeugung sollte vor einem öffentlichen Rollout eine geprüfte QR-Bibliothek eingebunden werden.
+QR-Codes werden lokal im Browser erzeugt; URLs und IP-Adressen gehen dafür nicht an einen QR-Dienst. Der allgemeine QR-Code öffnet die Anmeldeseite. Admins können außerdem einen persönlichen QR-/Einladungslink erzeugen; dieser ist einmalig nutzbar und läuft nach 7 Tagen ab. Der zufällige Einladungstoken steht im URL-Fragment (wird nicht an den Webserver übertragen), wird nach dem Laden aus der Browser-Adresszeile entfernt und nur als Hash in Supabase gespeichert. Ein QR-Code selbst ist nicht verschlüsselt und darf keine Sitzungstokens oder privaten Daten enthalten.
+
+Die Content Security Policy blockiert Drittanbieter-Skripte, Fonts und Bilder. Für öffentliches Hosting HTTPS/HSTS und die HTTP-Sicherheitsheader `X-Content-Type-Options: nosniff` und `Content-Security-Policy: frame-ancestors 'none'` beim Hosting-Anbieter aktivieren.
 
 ## MVP-Umfang
 
@@ -27,4 +29,4 @@ Die aktuelle QR-Vorschau wird über einen QR-Bilddienst erzeugt und übermittelt
 - Admin kann Mitglieder freischalten, Produkte ergänzen und Anfragen ansehen
 - QR-Code führt zum geschützten Anmelde-/Freigabeprozess
 
-Die Supabase-URL und der anon key sind öffentliche Client-Konfiguration. Sicherheit entsteht durch Authentifizierung und die Datenbankrichtlinien; private Supabase-Schlüssel gehören niemals in dieses Frontend.
+Die Supabase-URL und der anon key sind öffentliche Client-Konfiguration. Sicherheit entsteht durch Authentifizierung und die Datenbankrichtlinien; private Supabase-Schlüssel gehören niemals in dieses Frontend. Die App blockiert bekannte `sb_secret_`- und JWT-`service_role`-Schlüssel zusätzlich. Anmeldesitzungen liegen nur im `sessionStorage` und werden beim Schließen des Tabs verworfen. Der QR-Encoder ist lokal unter `vendor/` eingebunden (qrcode-generator 2.0.4, MIT); die genaue Paketversion ist in `package-lock.json` festgelegt.
