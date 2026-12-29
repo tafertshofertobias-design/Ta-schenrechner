@@ -70,6 +70,13 @@ input::placeholder, textarea::placeholder { color: #abb1a8; }
 .market-header h1 { margin: 13px 0 7px; font-size: clamp(37px, 5vw, 52px); }
 .market-header p { color: var(--muted); font-size: 13px; }
 .market-actions { display: flex; align-items: center; gap: 12px; }
+.key-notice { padding: 14px 18px; margin: 20px 0; border: 1px solid #e6debf; border-radius: 6px; background: #fbf8ed; color: #5d583f; font-size: 11px; }
+.key-notice p { margin: 5px 0; line-height: 1.6; }
+.key-notice small { display: block; overflow-wrap: anywhere; margin-top: 8px; }
+.key-notice code { font-size: 10px; }
+.key-fingerprint { overflow-wrap: anywhere; color: #516451 !important; font-family: monospace; font-size: 10px !important; }
+.fingerprint-check { display: flex; align-items: flex-start; gap: 8px; margin-top: 15px; color: #59645a; font-size: 10px; line-height: 1.5; }
+.fingerprint-check input { width: auto; margin: 2px 0 0; flex: none; }
 .icon-button { width: 39px; height: 39px; border: 1px solid var(--line); border-radius: 50%; background: white; color: var(--green); transform: rotate(45deg); }
 .qr-banner { display: flex; align-items: center; gap: 20px; padding: 22px 26px; margin: 32px 0 38px; border-radius: 8px; background: var(--green-dark); color: white; }
 .qr-mark { width: 43px; height: 43px; display: grid; flex: none; place-items: center; border-radius: 6px; background: #ffffff19; font-size: 25px; }
