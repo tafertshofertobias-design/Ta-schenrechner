@@ -31,5 +31,8 @@ render.experimental.xml
 # Google Services (e.g. APIs or Firebase)
 google-services.json
 
+# Installed JavaScript dependencies
+node_modules/
+
 # Android Profiling
 *.hprof
